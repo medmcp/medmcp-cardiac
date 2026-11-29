@@ -102,6 +102,29 @@ def test_warnings_flag_missing_frames_and_implausible_ef() -> None:
     assert "implausible" in text
 
 
+def test_warnings_flag_an_implausible_right_ventricle() -> None:
+    """An RVEF outside 10-85 % and an RV that grows into systole are called out."""
+    lv = [150.0, 120.0, 80.0, 60.0, 90.0, 140.0]
+    high = _curves(lv, rv=[160.0, 100.0, 40.0, 12.0, 60.0, 150.0])
+    assert "RVEF of 92% is implausible" in "\n".join(
+        function_warnings(high, compute_function(high))
+    )
+    grows = _curves(lv, rv=[100.0, 110.0, 120.0, 130.0, 115.0, 105.0])
+    text = "\n".join(function_warnings(grows, compute_function(grows)))
+    assert "larger at end-systole" in text
+    assert "RVEF" not in text
+
+
+def test_warnings_flag_a_myocardium_that_changes_volume() -> None:
+    """More than 15 % ED/ES difference in myocardial volume points at a bad frame."""
+    lv = [150.0, 120.0, 80.0, 60.0, 90.0, 140.0]
+    bad = _curves(lv, myo=[90.0, 95.0, 100.0, 108.0, 100.0, 92.0])
+    text = "\n".join(function_warnings(bad, compute_function(bad)))
+    assert "myocardial volume changes by +20%" in text
+    fine = _curves(lv, myo=[90.0, 92.0, 95.0, 99.0, 95.0, 91.0])
+    assert function_warnings(fine, compute_function(fine)) == []
+
+
 def test_no_warnings_on_a_clean_curve() -> None:
     """A plausible curve produces no noise."""
     curves = _curves([150.0, 120.0, 80.0, 60.0, 90.0, 140.0])
