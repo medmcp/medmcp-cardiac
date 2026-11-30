@@ -14,6 +14,7 @@ for clinical use.** CineMA is not a medical device.
 
 ### Added
 
+- Releases: a `vX.Y.Z` tag is checked against `pyproject.toml` and CHANGELOG, then publishes signed `:X.Y.Z`, `:X.Y` and `:latest` images with a GitHub Release; the image and the MCP handshake report the stack's version.
 - `cardiac_function` warns when the RV result is implausible (RVEF outside 10–85 %, or a larger RV at end-systole) and when the myocardial volume changes by more than 15 % between ED and ES. Before, such results came back without a warning.
 - Every tool declares its effect (read-only, writes new files, destructive) for MedMCP's approval card.
 - `segment_cine_sax` — CineMA short-axis cine segmentation (RV, myocardium, LV) on every frame; writes a 4D `*_dseg.nii.gz`, a label CSV, and ED/ES image + label pairs the workspace viewer can overlay.
