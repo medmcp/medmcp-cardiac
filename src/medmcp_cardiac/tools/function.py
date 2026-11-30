@@ -190,6 +190,12 @@ def compute_function(
     }
 
 
+# Largest relative ED/ES difference in myocardial volume that is not flagged. The
+# myocardium keeps its volume over the cycle (differences of a few per cent in
+# practice); 15 % leaves room for partial-volume effects at the base and apex.
+MYOCARDIUM_CHANGE_LIMIT = 0.15
+
+
 def function_warnings(curves: VolumeCurves, metrics: FunctionMetrics) -> list[str]:
     """Sanity checks on a volume curve that a reader should hear about."""
     warnings: list[str] = []
@@ -207,6 +213,30 @@ def function_warnings(curves: VolumeCurves, metrics: FunctionMetrics) -> list[st
         warnings.append(
             f"LVEF of {metrics['lv_ef_percent']:.0f}% is implausible; the segmentation "
             "likely failed on some frames."
+        )
+    if metrics["rv_edv_ml"] > 0:
+        rv_ef = metrics["rv_ef_percent"]
+        if metrics["rv_esv_ml"] > metrics["rv_edv_ml"]:
+            warnings.append(
+                "The right ventricle is larger at end-systole than at end-diastole "
+                f"({metrics['rv_esv_ml']:.0f} vs {metrics['rv_edv_ml']:.0f} ml); the RV "
+                "segmentation is wrong on one of those frames, so RV metrics are not usable."
+            )
+        elif rv_ef < 10.0 or rv_ef > 85.0:
+            warnings.append(
+                f"RVEF of {rv_ef:.0f}% is implausible; the RV segmentation likely failed on "
+                "the end-diastolic or end-systolic frame."
+            )
+    # The myocardium is incompressible: its volume barely changes over the cycle, so a
+    # large ED/ES difference means one of the two frames is segmented wrongly.
+    myo = curves["myocardium"]
+    myo_ed, myo_es = myo[metrics["ed_frame"]], myo[metrics["es_frame"]]
+    if myo_ed > 0 and abs(myo_es - myo_ed) / myo_ed > MYOCARDIUM_CHANGE_LIMIT:
+        warnings.append(
+            f"The myocardial volume changes by {100.0 * (myo_es - myo_ed) / myo_ed:+.0f}% "
+            f"between end-diastole and end-systole ({myo_ed:.0f} vs {myo_es:.0f} ml); it "
+            "should stay about the same, so the segmentation is likely off on one of those "
+            "frames and the volumes and EF may be wrong. Check both frames in the viewer."
         )
     return warnings
 
