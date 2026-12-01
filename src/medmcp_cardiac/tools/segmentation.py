@@ -10,13 +10,12 @@ network.
 import csv
 import json
 import subprocess
-import sys
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, TypedDict, cast
 
-from medmcp_cardiac.tools import checkpoints
+from medmcp_cardiac.tools import _warm, checkpoints
 from medmcp_cardiac.tools._cardiac import (
     Device,
     cuda_unavailable_note,
@@ -40,6 +39,11 @@ from medmcp_cardiac.tools.function import compute_function as derive_function
 # Tail of the subprocess's stderr quoted back when a run fails. Enough to carry a
 # torch OOM or a model trace; short enough not to flood the chat.
 _ERROR_TAIL_LINES: int = 25
+
+# The module that segments one series out of process (see ``_warm``), and what a warm
+# worker imports before its first request: the slow part of a fresh start.
+RUNNER = "medmcp_cardiac.tools._run_cinema"
+RUNNER_PRELOAD: tuple[str, ...] = ("torch", "nibabel", "medmcp_cardiac._cinema.convunetr")
 
 # Kept in sync with server_config()'s tool_timeout_sec and the Dockerfile label: a
 # cine of 30 frames is well under a minute on a GPU, but on CPU each frame is a few
@@ -193,18 +197,12 @@ def _run_model(
         request_file.write_text(json.dumps(request))
 
         try:
-            completed = subprocess.run(
-                [
-                    sys.executable,
-                    "-m",
-                    "medmcp_cardiac.tools._run_cinema",
-                    str(request_file),
-                    str(result_file),
-                ],
-                capture_output=True,
-                text=True,
-                check=False,
+            completed = _warm.run(
+                RUNNER,
+                request_file,
+                result_file,
                 timeout=SUBPROCESS_TIMEOUT_SEC,
+                preload=RUNNER_PRELOAD,
             )
         except subprocess.TimeoutExpired as exc:
             raise RuntimeError(

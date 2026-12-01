@@ -6,10 +6,16 @@ from mcp.server.fastmcp import FastMCP
 
 from medmcp_cardiac import __version__
 from medmcp_cardiac.effects import tool_effect
+from medmcp_cardiac.tools import _warm
 from medmcp_cardiac.tools.calcium import cardiac_calcium_score
 from medmcp_cardiac.tools.function import cardiac_function
 from medmcp_cardiac.tools.regional import regional_wall_analysis
-from medmcp_cardiac.tools.segmentation import segment_cine_lax4c, segment_cine_sax
+from medmcp_cardiac.tools.segmentation import (
+    RUNNER,
+    RUNNER_PRELOAD,
+    segment_cine_lax4c,
+    segment_cine_sax,
+)
 
 mcp = FastMCP("medmcp-cardiac")
 
@@ -17,11 +23,11 @@ mcp = FastMCP("medmcp-cardiac")
 # takes no version argument and otherwise reports the mcp library's version.
 mcp._mcp_server.version = __version__  # pyright: ignore[reportPrivateUsage]
 
-mcp.add_tool(segment_cine_sax, **tool_effect("writes_new"))
-mcp.add_tool(segment_cine_lax4c, **tool_effect("writes_new"))
-mcp.add_tool(cardiac_function, **tool_effect("writes_new"))
-mcp.add_tool(regional_wall_analysis, **tool_effect("writes_new"))
-mcp.add_tool(cardiac_calcium_score, **tool_effect("writes_new"))
+mcp.add_tool(segment_cine_sax, **tool_effect("writes_new", "gpu"))
+mcp.add_tool(segment_cine_lax4c, **tool_effect("writes_new", "gpu"))
+mcp.add_tool(cardiac_function, **tool_effect("writes_new", "cpu"))
+mcp.add_tool(regional_wall_analysis, **tool_effect("writes_new", "cpu"))
+mcp.add_tool(cardiac_calcium_score, **tool_effect("writes_new", "cpu"))
 
 
 def server_config() -> dict[str, object]:
@@ -39,4 +45,8 @@ def server_config() -> dict[str, object]:
 
 def main() -> None:
     """Launch the MCP server over stdio (JSON-RPC)."""
+    if _warm.enabled():
+        # Kept warm for a batch: import torch and the model code while the server
+        # starts answering, so the first segmentation does not wait for it.
+        _warm.start(RUNNER, RUNNER_PRELOAD)
     mcp.run(transport="stdio")
