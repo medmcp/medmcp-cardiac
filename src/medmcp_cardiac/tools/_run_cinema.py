@@ -144,6 +144,23 @@ def main() -> int:
         return _run(request, result_path)
 
 
+# Models by (repo, weights, config, device). A fresh process loads one and exits; a
+# warm worker (``_warm``) serves many requests, and keeps each model it loaded. The
+# model is only ever evaluated, never changed, so a kept one answers as a new one would.
+_MODELS: dict = {}
+
+
+def _model(cls, repo_id, weights, config, device):
+    """The fine-tuned model in evaluation mode on *device*, loaded once per process."""
+    key = (repo_id, weights, config, str(device))
+    if key not in _MODELS:
+        model = cls.from_finetuned(repo_id=repo_id, model_filename=weights, config_filename=config)
+        model.eval()
+        model.to(device)
+        _MODELS[key] = model
+    return _MODELS[key]
+
+
 def _run(request: dict, result_path: Path) -> int:
     """Load, segment every frame, write the label map and the result file."""
     import nibabel as nib
@@ -180,13 +197,7 @@ def _run(request: dict, result_path: Path) -> int:
         for n, s, t in zip(native_size, spacing[:n_dims], target_spacing, strict=True)
     ]
 
-    model = ConvUNetR.from_finetuned(
-        repo_id=request["hf_repo_id"],
-        model_filename=request["weights"],
-        config_filename=request["config"],
-    )
-    model.eval()
-    model.to(device)
+    model = _model(ConvUNetR, request["hf_repo_id"], request["weights"], request["config"], device)
 
     n_slices, n_frames = data.shape[2], data.shape[3]
     labels = np.zeros(data.shape, dtype=np.uint8)
