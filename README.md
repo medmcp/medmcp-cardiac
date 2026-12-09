@@ -21,11 +21,27 @@ Cine cardiac MRI analysis for the [medmcp](https://github.com/medmcp) ecosystem.
 
 | Tool name | Description | Inputs | Outputs |
 |---|---|---|---|
-| `segment_cine_sax` | Segment RV, LV myocardium and LV cavity on every frame of a short-axis cine, and derive ventricular function | `input_path: Path`, `output_dir: Path?`, `checkpoint: "mnms2"\|"mnms"\|"acdc"`, `device: "auto"\|"cuda"\|"mps"\|"cpu"`, `compute_function: bool`, `height_cm: float?`, `weight_kg: float?`, `heart_rate_bpm: float?` | 4D multilabel `*_dseg.nii.gz`, a label→structure CSV, ED/ES image + label pairs for the viewer, the function metrics, a per-frame volume CSV, the resolved device, and warnings |
-| `segment_cine_lax4c` | Segment the same structures on a four-chamber long-axis cine (2D model) and measure fractional area change | `input_path: Path`, `output_dir: Path?`, `checkpoint: "mnms2"`, `device`, `compute_metrics: bool` | 4D `*_dseg.nii.gz`, label CSV, ED/ES pairs, LV/RV areas and fractional area change on the plane with the largest LV, a per-frame area CSV, warnings |
-| `cardiac_function` | Volumes, stroke volume, ejection fraction, LV mass, and with height/weight/heart rate the indexed values and cardiac output, from an existing cine segmentation | `segmentation_path: Path`, `output_dir: Path?`, `height_cm: float?`, `weight_kg: float?`, `heart_rate_bpm: float?` | The function metrics, a per-frame volume CSV, a metric CSV, and warnings |
-| `regional_wall_analysis` | AHA 16-segment end-diastolic and end-systolic wall thickness and systolic thickening (the data of a bullseye) | `segmentation_path: Path`, `output_dir: Path?`, `ed_frame: int?`, `es_frame: int?` | The 16-segment table, means, `*_segments.csv`, warnings |
-| `cardiac_calcium_score` | Agatston calcium score on a non-contrast CT inside a heart mask (e.g. TotalSegmentator's `heart`) | `ct_path: Path`, `mask_path: Path`, `structures: list[str]?`, `label_values: list[int]?`, `output_dir: Path?` | Agatston score and band, calcium volume, lesion list CSV, a calcium mask with its label CSV, warnings |
+| `segment_cine_sax` | Segment RV, LV myocardium and LV cavity on every frame of a short-axis cine, and derive ventricular function | `input_path: Path`, `output_dir: Path?`, `checkpoint: "mnms2"\|"mnms"\|"acdc"`, `device: "auto"\|"cuda"\|"mps"\|"cpu"`, `compute_function: bool`, `height_cm: float?`, `weight_kg: float?`, `heart_rate_bpm: float?` | Beside the input: 4D multilabel `<stem>_desc-cinema_dseg.nii.gz` with its `_dseg.tsv` label table, ED/ES image + label pairs `<stem>_phase-ED_desc-cinema[_dseg].nii.gz` (`phase-ES` likewise); in `results/medmcp/cardiac/`: `<stem>_volume-curves.csv`, `<stem>_ventricular-function.csv`; the function metrics, the resolved device, warnings |
+| `segment_cine_lax4c` | Segment the same structures on a four-chamber long-axis cine (2D model) and measure fractional area change | `input_path: Path`, `output_dir: Path?`, `checkpoint: "mnms2"`, `device`, `compute_metrics: bool` | Beside the input: `<stem>_desc-cinema_dseg.nii.gz` + `.tsv`, ED/ES pairs as above; `results/medmcp/cardiac/<stem>_area-curves.csv`; LV/RV areas and fractional area change on the plane with the largest LV, warnings |
+| `cardiac_function` | Volumes, stroke volume, ejection fraction, LV mass, and with height/weight/heart rate the indexed values and cardiac output, from an existing cine segmentation | `segmentation_path: Path`, `output_dir: Path?`, `height_cm: float?`, `weight_kg: float?`, `heart_rate_bpm: float?` | The function metrics, `results/medmcp/cardiac/<stem>_volume-curves.csv` and `<stem>_ventricular-function.csv` (named after the image the segmentation belongs to), warnings |
+| `regional_wall_analysis` | AHA 16-segment end-diastolic and end-systolic wall thickness and systolic thickening (the data of a bullseye) | `segmentation_path: Path`, `output_dir: Path?`, `ed_frame: int?`, `es_frame: int?` | The 16-segment table, means, `results/medmcp/cardiac/<stem>_aha-segments.csv`, warnings |
+| `cardiac_calcium_score` | Agatston calcium score on a non-contrast CT inside a heart mask (e.g. TotalSegmentator's `heart`) | `ct_path: Path`, `mask_path: Path`, `structures: list[str]?`, `label_values: list[int]?`, `output_dir: Path?` | Agatston score and band, calcium volume, `results/medmcp/cardiac/<stem>_calcium-lesions.csv`, the counted calcium beside the CT as `<stem>_desc-agatston_dseg.nii.gz` + `.tsv`, warnings |
+
+### Where outputs go
+
+Every tool follows MedMCP's file convention (`_outputs.py`, copied unchanged from
+[medmcp-template](https://github.com/medmcp/medmcp-template); its `NAMING.md` has the
+rules). Images derived from an image (label maps, the ED/ES frames, the calcium map) go
+beside their source and are named `<source stem>[_phase-ED]_desc-<method>[_dseg]`
+(`desc-cinema` for CineMA, `desc-agatston` for the calcium map); every label map has
+an `index`/`name` table `<name>_dseg.tsv` beside it. Tables go to
+`<workspace>/results/medmcp/cardiac/`, under the same folders as the source has in the
+workspace, named `<source stem>_<what>.csv`. Each file gets a `.json` sidecar saying
+what made it (sources, tool, version, settings). An `output_dir` the user names takes
+every output as it is, with the same names. Re-running a tool on the same input replaces
+its files. For `cardiac_function` and `regional_wall_analysis` the stem is the image's:
+`sub-01_cine_desc-cinema_dseg.nii.gz` gives `sub-01_cine_ventricular-function.csv`.
+The stack keeps no workspace state (the weights are baked into the image).
 
 Labels are `1` right ventricle, `2` myocardium, `3` left ventricle. End-diastole is the
 frame of maximal LV volume and end-systole the frame of minimal LV volume; both

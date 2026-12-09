@@ -20,7 +20,8 @@ from typing import Any, Literal, TypedDict, cast
 
 import numpy as np
 
-from medmcp_cardiac.tools._cardiac import base_stem
+from medmcp_cardiac import _outputs
+from medmcp_cardiac.tools._cardiac import STACK, named_after
 from medmcp_cardiac.tools.checkpoints import LV_LABEL, MYO_LABEL, RV_LABEL
 from medmcp_cardiac.tools.function import compute_function, volume_curves
 
@@ -76,6 +77,7 @@ class RegionalResult(TypedDict):
     mean_thickness_ed_mm: float | None
     mean_thickening_percent: float | None
     segments_path: str
+    sidecar_path: str
     warnings: list[str]
     _render: str
 
@@ -321,12 +323,19 @@ def regional_wall_analysis(
 
     Args:
         segmentation_path: 4D (or 3D) label map with labels 1 RV, 2 myocardium, 3 LV.
-        output_dir: Where to write the CSV. Defaults to the segmentation's folder.
+        output_dir: A folder the user asked for: the CSV goes into it as it is.
+            Leave empty for ``results/medmcp/cardiac/`` (under the segmentation's
+            folders in the workspace).
         ed_frame: Override the end-diastolic frame (zero-based).
         es_frame: Override the end-systolic frame (zero-based).
 
+    The CSV is named after the image the segmentation belongs to,
+    ``<stem>_aha-segments.csv`` (``sub-01_cine`` for
+    ``sub-01_cine_desc-cinema_dseg.nii.gz``), with a ``.json`` sidecar.
+
     Returns:
-        The per-segment table, means, the frames used, the CSV path, and warnings.
+        The per-segment table, means, the frames used, the CSV and sidecar paths,
+        and warnings.
 
     Raises:
         FileNotFoundError: if ``segmentation_path`` does not exist.
@@ -336,10 +345,6 @@ def regional_wall_analysis(
     segmentation_path = Path(segmentation_path).expanduser().resolve()
     if not segmentation_path.is_file():
         raise FileNotFoundError(f"Segmentation not found: {segmentation_path}")
-    destination = (
-        Path(output_dir).expanduser().resolve() if output_dir else segmentation_path.parent
-    )
-    destination.mkdir(parents=True, exist_ok=True)
 
     labels, affine, spacing = _load(segmentation_path)
     warnings: list[str] = []
@@ -412,8 +417,23 @@ def regional_wall_analysis(
     thickening_values = [
         s["thickening_percent"] for s in segments if s["thickening_percent"] is not None
     ]
-    stem = base_stem(segmentation_path)
-    table = _write_segments_csv(destination / f"{stem}_segments.csv", segments)
+    table = _write_segments_csv(
+        _outputs.result_path(
+            STACK,
+            "aha-segments",
+            ".csv",
+            source=named_after(segmentation_path),
+            output_dir=output_dir,
+        ),
+        segments,
+    )
+    sidecar = _outputs.write_sidecar(
+        table,
+        stack=STACK,
+        tool="regional_wall_analysis",
+        sources=[segmentation_path],
+        parameters={"ed_frame": ed, "es_frame": es},
+    )
 
     return {
         "segmentation_path": str(segmentation_path),
@@ -426,6 +446,7 @@ def regional_wall_analysis(
             float(np.mean(thickening_values)) if thickening_values else None
         ),
         "segments_path": str(table),
+        "sidecar_path": str(sidecar),
         "warnings": warnings,
         "_render": (
             "DISPLAY RULES -- follow exactly:\n"

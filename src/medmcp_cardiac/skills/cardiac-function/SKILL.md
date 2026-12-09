@@ -38,14 +38,25 @@ change). `cardiac_calcium_score` is the CT tool: Agatston score inside a heart m
    overlay (the end-systolic pair is `es_image_path` + `es_segmentation_path`).
 6. **Regional question?** Run `regional_wall_analysis` on `segmentation_path` and report
    the per-segment table (the CSV is at `segments_path`).
+7. **Pass paths on, never guess them.** Every tool returns every path it wrote. For a
+   cine `sub-01_cine.nii.gz` the label map is `sub-01_cine_desc-cinema_dseg.nii.gz`
+   beside it (label table `..._dseg.tsv`), the ED/ES pairs are
+   `sub-01_cine_phase-ED_desc-cinema.nii.gz` + `..._phase-ED_desc-cinema_dseg.nii.gz`,
+   and the CSVs (`sub-01_cine_ventricular-function.csv`, `_volume-curves.csv`,
+   `_aha-segments.csv`) are in `results/medmcp/cardiac/` under the cine's folders.
+   Leave `output_dir` empty unless the user names a folder.
 
 ## Steps: calcium score on CT
 
-1. Segment the CT with the TotalSegmentator stack's `total` task first; its
-   `*_dseg.nii.gz` and `*_labels.csv` are the mask input.
+1. Segment the CT with the TotalSegmentator stack's `total` task first; its label map
+   `<ct>_desc-totalseg_dseg.nii.gz` (with the label table `<ct>_desc-totalseg_dseg.tsv`
+   beside it) is the mask input. An older `<ct>_dseg.nii.gz` with `<ct>_labels.csv`
+   works too. A single binary mask without a table needs `label_values=[1]`.
 2. Run `cardiac_calcium_score` with the CT and that mask (`structures=["heart"]` by
    default). Report the Agatston score and its band, and say it is a **cardiac**
-   calcium score (valves and aortic root count), not a coronary one.
+   calcium score (valves and aortic root count), not a coronary one. The counted
+   calcium is `<ct>_desc-agatston_dseg.nii.gz` beside the CT; the lesion list is
+   `results/medmcp/cardiac/.../<ct>_calcium-lesions.csv`.
 
 ## Gotchas
 

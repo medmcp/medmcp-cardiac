@@ -49,7 +49,9 @@ def cine(tmp_path: Path) -> Path:
     rng = np.random.default_rng(0)
     data = rng.integers(0, 255, size=(32, 32, 8, N_FRAMES)).astype(np.int16)
     affine = np.diag([1.5, 1.5, 8.0, 1.0])
-    return _nifti.save(data, affine, tmp_path / "sub-01_cine.nii.gz", zooms=(1.5, 1.5, 8.0, 0.04))
+    case = tmp_path / "p01"
+    case.mkdir()
+    return _nifti.save(data, affine, case / "sub-01_cine.nii.gz", zooms=(1.5, 1.5, 8.0, 0.04))
 
 
 def _fake_run(captured: dict[str, Any], *, returncode: int = 0, stderr: str = "") -> Any:
@@ -110,13 +112,14 @@ def test_successful_run_writes_segmentation_exports_and_function(
 
     result = segment_cine_sax(cine, output_dir=out, device="cpu")
 
-    assert result["segmentation_path"] == str(out / "sub-01_cine_dseg.nii.gz")
+    assert result["segmentation_path"] == str(out / "sub-01_cine_desc-cinema_dseg.nii.gz")
     assert result["n_frames"] == N_FRAMES and result["n_slices"] == 8
     assert result["checkpoint"] == "mnms2" and result["device"] == "cpu"
 
-    rows = list(csv.reader(Path(result["labels_path"]).read_text().splitlines()))
+    assert result["labels_path"] == str(out / "sub-01_cine_desc-cinema_dseg.tsv")
+    rows = list(csv.reader(Path(result["labels_path"]).read_text().splitlines(), delimiter="\t"))
     assert rows == [
-        ["label", "structure"],
+        ["index", "name"],
         ["1", "right_ventricle"],
         ["2", "myocardium"],
         ["3", "left_ventricle"],
@@ -135,13 +138,79 @@ def test_successful_run_writes_segmentation_exports_and_function(
         path = Path(result[key] or "")
         assert path.is_file(), key
         assert len(_nifti.shape(path)) == 3, f"{key} should be a 3D export"
-    assert (out / "sub-01_cine_ed_labels.csv").is_file(), "the viewer needs a labels CSV per dseg"
+    assert result["ed_image_path"] == str(out / "sub-01_cine_phase-ED_desc-cinema.nii.gz")
+    assert result["es_segmentation_path"] == str(
+        out / "sub-01_cine_phase-ES_desc-cinema_dseg.nii.gz"
+    )
+    assert result["ed_labels_path"] == str(out / "sub-01_cine_phase-ED_desc-cinema_dseg.tsv")
+    assert Path(result["es_labels_path"] or "").is_file(), "the viewer needs a table per dseg"
     ed_labels = _nifti.load_array(result["ed_segmentation_path"] or "")
     assert int(ed_labels.max()) == LV_LABEL
 
+    assert result["volumes_path"] == str(out / "sub-01_cine_volume-curves.csv")
+    assert result["function_path"] == str(out / "sub-01_cine_ventricular-function.csv")
     assert Path(result["volumes_path"] or "").is_file()
     assert Path(result["function_path"] or "").is_file()
     assert "LVEF" in result["_render"]
+
+    # Everything went into the folder asked for, each file with its sidecar.
+    assert len(result["sidecar_paths"]) == 7
+    assert all(Path(p).parent == out and Path(p).is_file() for p in result["sidecar_paths"])
+    written = {p.name for p in out.iterdir()}
+    assert not (cine.parent / "sub-01_cine_desc-cinema_dseg.nii.gz").exists()
+    assert "sub-01_cine_desc-cinema_dseg.json" in written
+
+
+def test_default_places_follow_the_convention(
+    cine: Path, workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Images go beside the cine, tables to results/medmcp/cardiac/<case folder>/."""
+    monkeypatch.setattr(subprocess, "run", _fake_run({}))
+
+    result = segment_cine_sax(cine, device="cpu", heart_rate_bpm=60.0)
+
+    case = cine.parent
+    assert result["segmentation_path"] == str(case / "sub-01_cine_desc-cinema_dseg.nii.gz")
+    assert result["labels_path"] == str(case / "sub-01_cine_desc-cinema_dseg.tsv")
+    assert result["ed_image_path"] == str(case / "sub-01_cine_phase-ED_desc-cinema.nii.gz")
+    assert result["ed_segmentation_path"] == str(
+        case / "sub-01_cine_phase-ED_desc-cinema_dseg.nii.gz"
+    )
+    results = workspace / "results" / "medmcp" / "cardiac" / "p01"
+    assert result["volumes_path"] == str(results / "sub-01_cine_volume-curves.csv")
+    assert result["function_path"] == str(results / "sub-01_cine_ventricular-function.csv")
+
+    # The 4D cine is untouched and the label map keeps its 4D shape.
+    assert _nifti.shape(cine) == (32, 32, 8, N_FRAMES)
+    assert _nifti.shape(result["segmentation_path"]) == (32, 32, 8, N_FRAMES)
+
+    seg_sidecar = json.loads((case / "sub-01_cine_desc-cinema_dseg.json").read_text())
+    assert seg_sidecar["Sources"] == [str(cine)]
+    assert seg_sidecar["GeneratedBy"][0]["Tool"] == "segment_cine_sax"
+    assert seg_sidecar["Parameters"] == {"model": "CineMA", "view": "sax", "checkpoint": "mnms2"}
+    assert seg_sidecar["Device"] == "cpu"
+    ed_sidecar = json.loads((case / "sub-01_cine_phase-ED_desc-cinema_dseg.json").read_text())
+    assert ed_sidecar["Parameters"] == {"phase": "ED", "frame": 0}
+    assert ed_sidecar["Sources"] == [str(cine), result["segmentation_path"]]
+    function_sidecar = json.loads((results / "sub-01_cine_ventricular-function.json").read_text())
+    assert function_sidecar["Parameters"]["heart_rate_bpm"] == 60.0
+    assert function_sidecar["Sources"] == [result["segmentation_path"]]
+    assert sorted(result["sidecar_paths"]) == sorted(
+        [
+            str(case / "sub-01_cine_desc-cinema_dseg.json"),
+            str(case / "sub-01_cine_phase-ED_desc-cinema.json"),
+            str(case / "sub-01_cine_phase-ED_desc-cinema_dseg.json"),
+            str(case / "sub-01_cine_phase-ES_desc-cinema.json"),
+            str(case / "sub-01_cine_phase-ES_desc-cinema_dseg.json"),
+            str(results / "sub-01_cine_volume-curves.json"),
+            str(results / "sub-01_cine_ventricular-function.json"),
+        ]
+    )
+
+    # Re-running the same method replaces its files rather than adding new ones.
+    before = sorted(p.name for p in case.iterdir())
+    segment_cine_sax(cine, device="cpu")
+    assert sorted(p.name for p in case.iterdir()) == before
 
 
 def test_request_payload_names_the_checkpoint_and_grid(
@@ -170,6 +239,7 @@ def test_function_can_be_skipped(cine: Path, monkeypatch: pytest.MonkeyPatch) ->
 
     assert result["function"] is None
     assert result["volumes_path"] is None and result["ed_image_path"] is None
+    assert result["sidecar_paths"] == [str(cine.parent / "sub-01_cine_desc-cinema_dseg.json")]
     assert "No ventricular function" in result["_render"]
 
 

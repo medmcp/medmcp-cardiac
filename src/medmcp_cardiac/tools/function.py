@@ -11,7 +11,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, TypedDict, cast
 
-from medmcp_cardiac.tools._cardiac import base_stem
+from medmcp_cardiac import _outputs
+from medmcp_cardiac.tools._cardiac import STACK, named_after
 from medmcp_cardiac.tools.checkpoints import LV_LABEL, MYO_LABEL, RV_LABEL
 
 # Myocardial tissue density, the convention for converting myocardial volume to mass.
@@ -51,6 +52,7 @@ class FunctionResult(TypedDict):
     function: FunctionMetrics
     volumes_path: str
     function_path: str
+    sidecar_paths: list[str]
     warnings: list[str]
     _render: str
 
@@ -273,6 +275,40 @@ def write_function_csv(path: Path, metrics: FunctionMetrics) -> Path:
     return path
 
 
+def write_function_outputs(
+    source: Path,
+    curves: VolumeCurves,
+    metrics: FunctionMetrics,
+    *,
+    sources: list[Path],
+    tool: str,
+    parameters: dict[str, object],
+    output_dir: Path | None,
+) -> tuple[Path, Path, list[Path]]:
+    """Write the per-frame volume CSV and the metric CSV, each with its sidecar.
+
+    Named after *source* (the cine image) in ``results/medmcp/cardiac/`` under the
+    image's folders, or in *output_dir* when the user named one:
+    ``<stem>_volume-curves.csv`` and ``<stem>_ventricular-function.csv``.
+
+    Returns:
+        The volume CSV, the metric CSV and their two sidecars.
+    """
+    volumes = _outputs.result_path(
+        STACK, "volume-curves", ".csv", source=source, output_dir=output_dir
+    )
+    write_volumes_csv(volumes, curves)
+    function = _outputs.result_path(
+        STACK, "ventricular-function", ".csv", source=source, output_dir=output_dir
+    )
+    write_function_csv(function, metrics)
+    sidecars = [
+        _outputs.write_sidecar(path, stack=STACK, tool=tool, sources=sources, parameters=parameters)
+        for path in (volumes, function)
+    ]
+    return volumes, function, sidecars
+
+
 def load_label_map(path: Path) -> tuple[Any, float]:
     """Load a label map and the volume of one of its voxels in ml."""
     import nibabel as nib
@@ -310,14 +346,21 @@ def cardiac_function(
 
     Args:
         segmentation_path: 4D label map (``*_dseg.nii.gz``) with one frame per phase.
-        output_dir: Where to write the CSVs. Defaults to the segmentation's folder.
+        output_dir: A folder the user asked for: the CSVs go into it as they are.
+            Leave empty for ``results/medmcp/cardiac/`` (under the segmentation's
+            folders in the workspace).
         height_cm: Patient height, for body-surface-area indexing.
         weight_kg: Patient weight, for body-surface-area indexing.
         heart_rate_bpm: Heart rate during the acquisition, for cardiac output.
 
+    Writes, named after the image the segmentation belongs to (``sub-01_cine`` for
+    ``sub-01_cine_desc-cinema_dseg.nii.gz``): ``<stem>_volume-curves.csv`` (one row
+    per frame) and ``<stem>_ventricular-function.csv`` (one row per metric), each
+    with a ``.json`` sidecar saying what made it.
+
     Returns:
-        The metrics, the paths of a per-frame volume CSV and a metric CSV, and
-        warnings about frames where the segmentation looks unreliable.
+        The metrics, the paths of a per-frame volume CSV, a metric CSV and their
+        sidecars, and warnings about frames where the segmentation looks unreliable.
 
     Raises:
         FileNotFoundError: if ``segmentation_path`` does not exist.
@@ -329,11 +372,6 @@ def cardiac_function(
     if (height_cm is None) != (weight_kg is None):
         raise ValueError("height_cm and weight_kg must be given together")
 
-    destination = (
-        Path(output_dir).expanduser().resolve() if output_dir else segmentation_path.parent
-    )
-    destination.mkdir(parents=True, exist_ok=True)
-
     labels, voxel_volume_ml = load_label_map(segmentation_path)
     if labels.ndim != 4:
         raise ValueError(
@@ -344,15 +382,26 @@ def cardiac_function(
     metrics = compute_function(curves, height_cm, weight_kg, heart_rate_bpm)
     warnings = function_warnings(curves, metrics)
 
-    stem = base_stem(segmentation_path)
-    volumes_path = write_volumes_csv(destination / f"{stem}_volumes.csv", curves)
-    function_path = write_function_csv(destination / f"{stem}_function.csv", metrics)
+    volumes_path, function_path, sidecars = write_function_outputs(
+        named_after(segmentation_path),
+        curves,
+        metrics,
+        sources=[segmentation_path],
+        tool="cardiac_function",
+        parameters={
+            "height_cm": height_cm,
+            "weight_kg": weight_kg,
+            "heart_rate_bpm": heart_rate_bpm,
+        },
+        output_dir=output_dir,
+    )
 
     return {
         "segmentation_path": str(segmentation_path),
         "function": metrics,
         "volumes_path": str(volumes_path),
         "function_path": str(function_path),
+        "sidecar_paths": [str(p) for p in sidecars],
         "warnings": warnings,
         "_render": render_function_rules("function."),
     }

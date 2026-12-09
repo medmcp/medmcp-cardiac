@@ -1,6 +1,7 @@
 """Tests for the ventricular function arithmetic and the cardiac_function tool."""
 
 import csv
+import json
 from pathlib import Path
 from typing import Any
 
@@ -139,14 +140,18 @@ def cine_segmentation(tmp_path: Path) -> Path:
         labels[:n, :n, :, t] = LV_LABEL
         labels[:n, n : n + 2, :, t] = MYO_LABEL
         labels[n + 2 :, :3, :, t] = RV_LABEL
-    return _nifti.save(labels, np.diag([2.0, 2.0, 5.0, 1.0]), tmp_path / "sub-01_cine_dseg.nii.gz")
+    case = tmp_path / "p01"
+    case.mkdir()
+    return _nifti.save(
+        labels, np.diag([2.0, 2.0, 5.0, 1.0]), case / "sub-01_cine_desc-cinema_dseg.nii.gz"
+    )
 
 
-def test_cardiac_function_tool_writes_csvs_beside_the_segmentation(
-    cine_segmentation: Path,
+def test_cardiac_function_tool_writes_csvs_to_the_results_folder(
+    cine_segmentation: Path, workspace: Path
 ) -> None:
     """The tool reads the header's voxel size and names outputs after the image stem."""
-    result = cardiac_function(cine_segmentation)
+    result = cardiac_function(cine_segmentation, height_cm=180.0, weight_kg=75.0)
 
     voxel_ml = 2.0 * 2.0 * 5.0 / 1000.0
     m = result["function"]
@@ -154,16 +159,49 @@ def test_cardiac_function_tool_writes_csvs_beside_the_segmentation(
     assert m["lv_edv_ml"] == pytest.approx(6 * 6 * 4 * voxel_ml)
     assert m["lv_esv_ml"] == pytest.approx(2 * 2 * 4 * voxel_ml)
 
-    assert result["volumes_path"] == str(cine_segmentation.parent / "sub-01_cine_volumes.csv")
-    assert result["function_path"] == str(cine_segmentation.parent / "sub-01_cine_function.csv")
+    results = workspace / "results" / "medmcp" / "cardiac" / "p01"
+    assert result["volumes_path"] == str(results / "sub-01_cine_volume-curves.csv")
+    assert result["function_path"] == str(results / "sub-01_cine_ventricular-function.csv")
+    assert result["sidecar_paths"] == [
+        str(results / "sub-01_cine_volume-curves.json"),
+        str(results / "sub-01_cine_ventricular-function.json"),
+    ]
+    record = json.loads(Path(result["sidecar_paths"][1]).read_text())
+    assert record["Sources"] == [str(cine_segmentation)]
+    assert record["GeneratedBy"][0] == {
+        "Name": "medmcp-cardiac",
+        "Tool": "cardiac_function",
+        "Version": record["GeneratedBy"][0]["Version"],
+    }
+    assert record["Parameters"] == {"height_cm": 180.0, "weight_kg": 75.0, "heart_rate_bpm": None}
     rows = list(csv.DictReader(Path(result["volumes_path"]).read_text().splitlines()))
     assert len(rows) == 4
     assert rows[0].keys() == {"frame", "left_ventricle_ml", "myocardium_ml", "right_ventricle_ml"}
     function_rows = csv.DictReader(Path(result["function_path"]).read_text().splitlines())
     metrics = {r["metric"]: r for r in function_rows}
     assert metrics["lv_ef_percent"]["unit"] == "%"
-    assert "bsa_m2" not in metrics, "unset indexed values are left out of the CSV"
+    assert "cardiac_output_l_min" not in metrics, "unset values are left out of the CSV"
     assert "research" in result["_render"]
+
+
+def test_cardiac_function_named_output_dir(cine_segmentation: Path, workspace: Path) -> None:
+    """A folder the user names takes the CSVs as they are, with the usual names."""
+    out = workspace / "mine"
+    result = cardiac_function(cine_segmentation, output_dir=out)
+    assert result["volumes_path"] == str(out / "sub-01_cine_volume-curves.csv")
+    assert result["function_path"] == str(out / "sub-01_cine_ventricular-function.csv")
+    assert all(Path(p).is_file() for p in result["sidecar_paths"])
+    assert not (workspace / "results").exists()
+
+
+def test_a_segmentation_named_before_the_convention_keeps_its_image_stem(
+    cine_segmentation: Path,
+) -> None:
+    """``sub-01_cine_dseg.nii.gz`` (the old name) still yields ``sub-01_cine_*`` tables."""
+    old = cine_segmentation.with_name("sub-01_cine_dseg.nii.gz")
+    cine_segmentation.rename(old)
+    result = cardiac_function(old)
+    assert Path(result["function_path"]).name == "sub-01_cine_ventricular-function.csv"
 
 
 def test_cardiac_function_rejects_a_3d_label_map(tmp_path: Path) -> None:
