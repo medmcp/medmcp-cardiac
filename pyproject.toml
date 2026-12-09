@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "medmcp-cardiac"
-version = "0.1.0"
+version = "0.2.0"
 description = "Cine cardiac MRI segmentation and ventricular function (CineMA) for the medmcp ecosystem."
 readme = "README.md"
 license = { file = "LICENSE" }
