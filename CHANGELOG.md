@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-09
+
 ### Changed
 
 - Every tool follows MedMCP's file convention (`_outputs.py`, convention version 1, copied unchanged from medmcp-template). What the tools compute and write is unchanged; only names and places are. Images derived from an image stay beside it, named `<stem>[_phase-X]_desc-<method>[_dseg]`; tables move to `<workspace>/results/medmcp/cardiac/` under the source's folders; every file gets a `.json` sidecar (sources, tool, version, settings); label maps get an `index`/`name` table `<name>_dseg.tsv` instead of the `label,structure` CSV. An `output_dir` the user names still takes every output, with the new names. Each tool returns the sidecar paths (`sidecar_paths`, or `sidecar_path` for `regional_wall_analysis`), and the segmentation tools also `ed_labels_path` / `es_labels_path`.
