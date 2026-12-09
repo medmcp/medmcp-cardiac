@@ -22,6 +22,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 | `cardiac_calcium_score` | `ct_calcium_dseg.nii.gz`, `ct_calcium_labels.csv` | beside the CT: `ct_desc-agatston_dseg.nii.gz`, `ct_desc-agatston_dseg.tsv` |
 | | `ct_calcium_lesions.csv` | `results/medmcp/cardiac/<case folders>/ct_calcium-lesions.csv` |
 
+### Fixed
+
+- Output names: a source whose name ends in `_` or `-` (dcm2niix's `3000534_.nii.gz`) no longer gives a doubled separator (`3000534__desc-…`); `_outputs.py` from medmcp-template.
+
+
 ## [0.1.0] - 2026-11-30
 
 First cut of `medmcp-cardiac` — the cine cardiac MRI stack for MedMCP. **Not licensed
