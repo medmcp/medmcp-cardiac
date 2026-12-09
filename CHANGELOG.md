@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Every tool follows MedMCP's file convention (`_outputs.py`, convention version 1, copied unchanged from medmcp-template). What the tools compute and write is unchanged; only names and places are. Images derived from an image stay beside it, named `<stem>[_phase-X]_desc-<method>[_dseg]`; tables move to `<workspace>/results/medmcp/cardiac/` under the source's folders; every file gets a `.json` sidecar (sources, tool, version, settings); label maps get an `index`/`name` table `<name>_dseg.tsv` instead of the `label,structure` CSV. An `output_dir` the user names still takes every output, with the new names. Each tool returns the sidecar paths (`sidecar_paths`, or `sidecar_path` for `regional_wall_analysis`), and the segmentation tools also `ed_labels_path` / `es_labels_path`.
+- `cardiac_calcium_score` reads a mask's label names from `<mask>_dseg.tsv` (`index`, `name`), as the TotalSegmentator stack now writes it (`ct_desc-totalseg_dseg.tsv`), and falls back to the older `<stem>_labels.csv` (`label`, `structure`).
+
+| Tool | Before (beside the input, or `output_dir`) | After |
+|---|---|---|
+| `segment_cine_sax`, `segment_cine_lax4c` | `cine_dseg.nii.gz`, `cine_labels.csv` | beside the input: `cine_desc-cinema_dseg.nii.gz`, `cine_desc-cinema_dseg.tsv` (+ `.json`) |
+| | `cine_ed.nii.gz`, `cine_ed_dseg.nii.gz`, `cine_ed_labels.csv` (`_es` likewise) | beside the input: `cine_phase-ED_desc-cinema.nii.gz`, `cine_phase-ED_desc-cinema_dseg.nii.gz`, `cine_phase-ED_desc-cinema_dseg.tsv` (`phase-ES` likewise) |
+| `segment_cine_sax`, `cardiac_function` | `cine_volumes.csv`, `cine_function.csv` | `results/medmcp/cardiac/<case folders>/cine_volume-curves.csv`, `cine_ventricular-function.csv` |
+| `segment_cine_lax4c` | `4ch_areas.csv` | `results/medmcp/cardiac/<case folders>/4ch_area-curves.csv` |
+| `regional_wall_analysis` | `cine_segments.csv` | `results/medmcp/cardiac/<case folders>/cine_aha-segments.csv` |
+| `cardiac_calcium_score` | `ct_calcium_dseg.nii.gz`, `ct_calcium_labels.csv` | beside the CT: `ct_desc-agatston_dseg.nii.gz`, `ct_desc-agatston_dseg.tsv` |
+| | `ct_calcium_lesions.csv` | `results/medmcp/cardiac/<case folders>/ct_calcium-lesions.csv` |
+
 ## [0.1.0] - 2026-11-30
 
 First cut of `medmcp-cardiac` — the cine cardiac MRI stack for MedMCP. **Not licensed

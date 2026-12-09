@@ -5,6 +5,7 @@ right ventricle attached on one side checks that the sectors land where the anat
 says they should, and that thickness and thickening come out as built.
 """
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -105,10 +106,14 @@ def cine_segmentation(tmp_path: Path) -> Path:
     ed = _heart(inner_r=18.0, wall=6.0)
     es = _heart(inner_r=12.0, wall=9.0)
     labels = np.stack([ed, es], axis=-1)
-    return _nifti.save(labels, AFFINE, tmp_path / "sub-01_cine_dseg.nii.gz")
+    case = tmp_path / "p01"
+    case.mkdir()
+    return _nifti.save(labels, AFFINE, case / "sub-01_cine_desc-cinema_dseg.nii.gz")
 
 
-def test_tool_reports_thickening_and_writes_the_table(cine_segmentation: Path) -> None:
+def test_tool_reports_thickening_and_writes_the_table(
+    cine_segmentation: Path, workspace: Path
+) -> None:
     """ES wall 9 mm over ED 6 mm is 50 % thickening in every segment."""
     result = regional_wall_analysis(cine_segmentation)
 
@@ -124,6 +129,23 @@ def test_tool_reports_thickening_and_writes_the_table(cine_segmentation: Path) -
     assert table[0] == "segment,name,region,thickness_ed_mm,thickness_es_mm,thickening_percent"
     assert len(table) == 17
     assert "research" in result["_render"]
+
+    results = workspace / "results" / "medmcp" / "cardiac" / "p01"
+    assert result["segments_path"] == str(results / "sub-01_cine_aha-segments.csv")
+    assert result["sidecar_path"] == str(results / "sub-01_cine_aha-segments.json")
+    record = json.loads(Path(result["sidecar_path"]).read_text())
+    assert record["Sources"] == [str(cine_segmentation)]
+    assert record["GeneratedBy"][0]["Tool"] == "regional_wall_analysis"
+    assert record["Parameters"] == {"ed_frame": 0, "es_frame": 1}
+
+
+def test_named_output_dir_takes_the_table(cine_segmentation: Path, workspace: Path) -> None:
+    """A folder the user names gets the CSV and its sidecar as they are."""
+    out = workspace / "mine"
+    result = regional_wall_analysis(cine_segmentation, output_dir=out)
+    assert result["segments_path"] == str(out / "sub-01_cine_aha-segments.csv")
+    assert Path(result["sidecar_path"]).is_file()
+    assert not (workspace / "results").exists()
 
 
 def test_single_frame_gives_thickness_only(tmp_path: Path) -> None:

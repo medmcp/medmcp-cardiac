@@ -89,13 +89,36 @@ def test_tool_writes_segmentation_exports_and_areas(
     assert request["target_spacing_mm"] == [1.0, 1.0]
 
     assert result["n_planes"] == 2 and result["n_frames"] == N_FRAMES
-    assert result["segmentation_path"] == str(out / "sub-01_4ch_dseg.nii.gz")
+    assert result["segmentation_path"] == str(out / "sub-01_4ch_desc-cinema_dseg.nii.gz")
+    assert result["labels_path"] == str(out / "sub-01_4ch_desc-cinema_dseg.tsv")
     metrics = result["metrics"]
     assert metrics is not None and metrics["plane"] == 0
+    assert result["areas_path"] == str(out / "sub-01_4ch_area-curves.csv")
     assert Path(result["areas_path"] or "").read_text().startswith("plane,frame,")
+    assert result["ed_segmentation_path"] == str(
+        out / "sub-01_4ch_phase-ED_desc-cinema_dseg.nii.gz"
+    )
     assert Path(result["ed_segmentation_path"] or "").is_file()
+    assert len(result["sidecar_paths"]) == 6
+    assert all(Path(p).is_file() for p in result["sidecar_paths"])
     assert any("2 planes" in w for w in result["warnings"])
     assert "not volumes" in result["_render"]
+
+
+def test_default_places_follow_the_convention(
+    lax_cine: Path, workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Images beside the cine, the area table under results/medmcp/cardiac/."""
+    monkeypatch.setattr(subprocess, "run", _fake_run({}))
+    result = segment_cine_lax4c(lax_cine, device="cpu")
+    case = lax_cine.parent
+    assert result["segmentation_path"] == str(case / "sub-01_4ch_desc-cinema_dseg.nii.gz")
+    assert result["es_image_path"] == str(case / "sub-01_4ch_phase-ES_desc-cinema.nii.gz")
+    areas = workspace / "results" / "medmcp" / "cardiac" / "sub-01_4ch_area-curves.csv"
+    assert result["areas_path"] == str(areas)
+    record = json.loads(areas.with_suffix(".json").read_text())
+    assert record["GeneratedBy"][0]["Tool"] == "segment_cine_lax4c"
+    assert record["Sources"] == [result["segmentation_path"]]
 
 
 def test_metrics_can_be_skipped(lax_cine: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -16,13 +16,15 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, TypedDict, cast
 
+from medmcp_cardiac import _outputs
 from medmcp_cardiac.tools import checkpoints
 from medmcp_cardiac.tools._cardiac import (
+    DESC_CINEMA,
+    STACK,
     Device,
     cuda_unavailable_note,
     input_warnings,
     lax_input_warnings,
-    nii_stem,
     read_volume_info,
     resolve_device,
 )
@@ -32,8 +34,7 @@ from medmcp_cardiac.tools.function import (
     load_label_map,
     render_function_rules,
     volume_curves,
-    write_function_csv,
-    write_volumes_csv,
+    write_function_outputs,
 )
 from medmcp_cardiac.tools.function import compute_function as derive_function
 
@@ -63,9 +64,12 @@ class SegmentationResult(TypedDict):
     ed_segmentation_path: str | None
     es_image_path: str | None
     es_segmentation_path: str | None
+    ed_labels_path: str | None
+    es_labels_path: str | None
     function: FunctionMetrics | None
     volumes_path: str | None
     function_path: str | None
+    sidecar_paths: list[str]
     warnings: list[str]
     _render: str
 
@@ -101,8 +105,11 @@ class LaxSegmentationResult(TypedDict):
     ed_segmentation_path: str | None
     es_image_path: str | None
     es_segmentation_path: str | None
+    ed_labels_path: str | None
+    es_labels_path: str | None
     metrics: LaxMetrics | None
     areas_path: str | None
+    sidecar_paths: list[str]
     warnings: list[str]
     _render: str
 
@@ -115,24 +122,35 @@ class AreaCurves(TypedDict):
     right_ventricle: list[float]
 
 
-def write_labels_csv(path: Path) -> Path:
-    """Write the label-index -> structure-name lookup the workspace viewer reads."""
-    with path.open("w", newline="") as handle:
-        writer = csv.writer(handle)
-        writer.writerow(["label", "structure"])
-        for index, name in checkpoints.LABELS.items():
-            writer.writerow([index, name])
-    return path
+def write_label_table(segmentation: Path) -> Path:
+    """Write the ``index``/``name`` table beside a label map (``X_dseg.tsv``), the viewer's key."""
+    return _outputs.write_label_table(segmentation, checkpoints.LABELS)
+
+
+class _FrameExport(TypedDict):
+    """One cardiac phase exported as a 3D image + label map pair."""
+
+    image: Path
+    segmentation: Path
+    labels: Path
+    sidecars: list[Path]
 
 
 def _export_frame(
-    image_path: Path, labels: Any, frame: int, destination: Path, stem: str, phase: str
-) -> tuple[Path, Path]:
+    image_path: Path,
+    segmentation_path: Path,
+    labels: Any,
+    frame: int,
+    phase: str,
+    output_dir: Path | None,
+    tool: str,
+) -> _FrameExport:
     """Write one phase of the cine and its label map as 3D volumes the viewer can overlay.
 
     The viewer shows one frame of a 4D volume at a time and cannot yet pair a 4D label
-    map with it, so ED and ES are exported as ``<stem>_ed.nii.gz`` +
-    ``<stem>_ed_dseg.nii.gz`` (and ``_es``), each with its own labels CSV.
+    map with it, so ED and ES are exported beside the cine as
+    ``<stem>_phase-ED_desc-cinema.nii.gz`` + ``<stem>_phase-ED_desc-cinema_dseg.nii.gz``
+    (with its ``_dseg.tsv``; ``phase-ES`` likewise), each with a ``.json`` sidecar.
     """
     import nibabel as nib
     import numpy as np
@@ -140,14 +158,44 @@ def _export_frame(
     load_image = cast(Callable[[str], Any], nib.load)  # pyright: ignore[reportUnknownMemberType]
     img = load_image(str(image_path))
     frame_data: Any = np.asarray(img.dataobj[..., frame])
-    image_out = destination / f"{stem}_{phase}.nii.gz"
+    entities = {"phase": phase}
+    image_out = _outputs.derived_path(
+        image_path, desc=DESC_CINEMA, entities=entities, ext=".nii.gz", output_dir=output_dir
+    )
     nib.save(nib.Nifti1Image(frame_data, img.affine), str(image_out))  # pyright: ignore[reportUnknownMemberType]
 
     label_data: Any = np.asarray(labels[..., frame], dtype=np.uint8)
-    label_out = destination / f"{stem}_{phase}_dseg.nii.gz"
+    label_out = _outputs.derived_path(
+        image_path,
+        desc=DESC_CINEMA,
+        entities=entities,
+        suffix="dseg",
+        ext=".nii.gz",
+        output_dir=output_dir,
+    )
     nib.save(nib.Nifti1Image(label_data, img.affine), str(label_out))  # pyright: ignore[reportUnknownMemberType]
-    write_labels_csv(destination / f"{stem}_{phase}_labels.csv")
-    return image_out, label_out
+    table = write_label_table(label_out)
+    parameters: dict[str, object] = {"phase": phase, "frame": frame}
+    sidecars = [
+        _outputs.write_sidecar(
+            image_out, stack=STACK, tool=tool, sources=[image_path], parameters=parameters
+        ),
+        _outputs.write_sidecar(
+            label_out,
+            stack=STACK,
+            tool=tool,
+            sources=[image_path, segmentation_path],
+            parameters=parameters,
+        ),
+    ]
+    return {"image": image_out, "segmentation": label_out, "labels": table, "sidecars": sidecars}
+
+
+def _segmentation_output(input_path: Path, output_dir: Path | None) -> Path:
+    """``<stem>_desc-cinema_dseg.nii.gz`` beside the input (or in the folder asked for)."""
+    return _outputs.derived_path(
+        input_path, desc=DESC_CINEMA, suffix="dseg", ext=".nii.gz", output_dir=output_dir
+    )
 
 
 def _device_warnings(resolved: str, n_frames: int, n_planes: int) -> list[str]:
@@ -234,12 +282,23 @@ def segment_cine_sax(
     CineMA, a cardiac MRI foundation model fine-tuned for segmentation. The input is
     a 4D NIfTI (x, y, slices, frames); convert DICOM with the DICOM stack first.
 
-    Writes a single multilabel volume (``<stem>_dseg.nii.gz``, one label map per frame)
-    plus a label->structure CSV, and by default also the ventricular function report:
-    end-diastolic and end-systolic volumes, stroke volume and ejection fraction for both
-    ventricles, and LV mass (``compute_function``). The ED and ES phases are exported
-    as 3D image + label pairs (``<stem>_ed.nii.gz`` / ``<stem>_ed_dseg.nii.gz``, same
-    for ``_es``) so the workspace viewer can show them as overlays.
+    Writes a single multilabel volume (one label map per frame) with its label table,
+    and by default also the ventricular function report: end-diastolic and
+    end-systolic volumes, stroke volume and ejection fraction for both ventricles, and
+    LV mass (``compute_function``). The ED and ES phases are exported as 3D image +
+    label pairs so the workspace viewer can show them as overlays.
+
+    Where it writes (MedMCP's file convention), for an input ``sub-01_cine.nii.gz``:
+
+    - beside the input: ``sub-01_cine_desc-cinema_dseg.nii.gz`` with its label table
+      ``sub-01_cine_desc-cinema_dseg.tsv`` (``index``, ``name``), and the ED/ES pairs
+      ``sub-01_cine_phase-ED_desc-cinema.nii.gz`` +
+      ``sub-01_cine_phase-ED_desc-cinema_dseg.nii.gz`` (``phase-ES`` likewise);
+    - the tables in ``results/medmcp/cardiac/`` under the input's folders:
+      ``sub-01_cine_volume-curves.csv`` and ``sub-01_cine_ventricular-function.csv``;
+    - a ``.json`` sidecar beside every file saying what made it.
+
+    Running it again on the same input replaces these files.
 
     Three checkpoints are available, all producing the same labels: ``"mnms2"``
     (default; multi-vendor, multi-disease training data), ``"mnms"`` and ``"acdc"``.
@@ -247,7 +306,9 @@ def segment_cine_sax(
     Args:
         input_path: Short-axis cine NIfTI (``.nii`` or ``.nii.gz``), 4D. A 3D volume
             is segmented as a single frame, without function.
-        output_dir: Where to write results. Defaults to the input's own folder.
+        output_dir: A folder the user asked for: every output goes into it as is,
+            with the names above. Leave empty to write the images beside the input
+            and the tables to ``results/medmcp/cardiac/``.
         checkpoint: Which fine-tuned weights to use.
         device: ``"auto"`` (default), ``"cuda"``, ``"mps"`` or ``"cpu"``.
         compute_function: Also derive volumes and ejection fraction from the
@@ -257,9 +318,9 @@ def segment_cine_sax(
         heart_rate_bpm: Heart rate during the acquisition, for cardiac output.
 
     Returns:
-        Paths to the segmentation, the label lookup and the ED/ES exports, the
-        function metrics (or ``None``), the resolved device, and any warnings worth
-        relaying.
+        Paths to the segmentation, its label table, the ED/ES exports (with their
+        label tables), the CSVs and every sidecar; the function metrics (or
+        ``None``), the resolved device, and any warnings worth relaying.
 
     Raises:
         FileNotFoundError: if ``input_path`` does not exist.
@@ -274,17 +335,24 @@ def segment_cine_sax(
         raise ValueError("height_cm and weight_kg must be given together")
 
     volume = read_volume_info(input_path)
-    destination = Path(output_dir).expanduser().resolve() if output_dir else input_path.parent
-    destination.mkdir(parents=True, exist_ok=True)
 
     resolved = resolve_device(device)
     warnings = _device_warnings(resolved, volume["n_frames"], 1)
     warnings.extend(input_warnings(input_path, volume))
 
-    stem = nii_stem(input_path)
-    output = destination / f"{stem}_dseg.nii.gz"
+    output = _segmentation_output(input_path, output_dir)
     _run_model(input_path, output, info, resolved)
-    labels_path = write_labels_csv(destination / f"{stem}_labels.csv")
+    labels_path = write_label_table(output)
+    sidecars = [
+        _outputs.write_sidecar(
+            output,
+            stack=STACK,
+            tool="segment_cine_sax",
+            sources=[input_path],
+            parameters={"model": "CineMA", "view": "sax", "checkpoint": checkpoint},
+            extra={"Device": resolved},
+        )
+    ]
 
     result: SegmentationResult = {
         "input_path": str(input_path),
@@ -300,9 +368,12 @@ def segment_cine_sax(
         "ed_segmentation_path": None,
         "es_image_path": None,
         "es_segmentation_path": None,
+        "ed_labels_path": None,
+        "es_labels_path": None,
         "function": None,
         "volumes_path": None,
         "function_path": None,
+        "sidecar_paths": [],
         "warnings": warnings,
         "_render": "",
     }
@@ -312,26 +383,79 @@ def segment_cine_sax(
         curves = volume_curves(labels, voxel_volume_ml)
         metrics = derive_function(curves, height_cm, weight_kg, heart_rate_bpm)
         warnings.extend(function_warnings(curves, metrics))
-        ed_image, ed_seg = _export_frame(
-            input_path, labels, metrics["ed_frame"], destination, stem, "ed"
+        _record_phases(
+            result,
+            input_path,
+            output,
+            labels,
+            metrics["ed_frame"],
+            metrics["es_frame"],
+            output_dir,
+            "segment_cine_sax",
+            sidecars,
         )
-        es_image, es_seg = _export_frame(
-            input_path, labels, metrics["es_frame"], destination, stem, "es"
-        )
-        result["ed_frame"] = metrics["ed_frame"]
-        result["es_frame"] = metrics["es_frame"]
-        result["ed_image_path"] = str(ed_image)
-        result["ed_segmentation_path"] = str(ed_seg)
-        result["es_image_path"] = str(es_image)
-        result["es_segmentation_path"] = str(es_seg)
         result["function"] = metrics
-        result["volumes_path"] = str(write_volumes_csv(destination / f"{stem}_volumes.csv", curves))
-        result["function_path"] = str(
-            write_function_csv(destination / f"{stem}_function.csv", metrics)
+        volumes_path, function_path, function_sidecars = write_function_outputs(
+            input_path,
+            curves,
+            metrics,
+            sources=[output],
+            tool="segment_cine_sax",
+            parameters={
+                "height_cm": height_cm,
+                "weight_kg": weight_kg,
+                "heart_rate_bpm": heart_rate_bpm,
+            },
+            output_dir=output_dir,
         )
+        sidecars.extend(function_sidecars)
+        result["volumes_path"] = str(volumes_path)
+        result["function_path"] = str(function_path)
 
+    result["sidecar_paths"] = [str(p) for p in sidecars]
     result["_render"] = _render_rules(with_function=result["function"] is not None)
     return result
+
+
+class _PhaseFields(TypedDict):
+    """The ED/ES keys both segmentation results share."""
+
+    ed_frame: int | None
+    es_frame: int | None
+    ed_image_path: str | None
+    ed_segmentation_path: str | None
+    es_image_path: str | None
+    es_segmentation_path: str | None
+    ed_labels_path: str | None
+    es_labels_path: str | None
+
+
+def _record_phases(
+    result: Any,
+    input_path: Path,
+    segmentation_path: Path,
+    labels: Any,
+    ed_frame: int,
+    es_frame: int,
+    output_dir: Path | None,
+    tool: str,
+    sidecars: list[Path],
+) -> None:
+    """Export the ED and ES pairs and put their paths into *result* (and *sidecars*)."""
+    ed = _export_frame(input_path, segmentation_path, labels, ed_frame, "ED", output_dir, tool)
+    es = _export_frame(input_path, segmentation_path, labels, es_frame, "ES", output_dir, tool)
+    fields: _PhaseFields = {
+        "ed_frame": ed_frame,
+        "es_frame": es_frame,
+        "ed_image_path": str(ed["image"]),
+        "ed_segmentation_path": str(ed["segmentation"]),
+        "es_image_path": str(es["image"]),
+        "es_segmentation_path": str(es["segmentation"]),
+        "ed_labels_path": str(ed["labels"]),
+        "es_labels_path": str(es["labels"]),
+    }
+    result.update(fields)
+    sidecars.extend([*ed["sidecars"], *es["sidecars"]])
 
 
 def _render_rules(with_function: bool) -> str:
@@ -456,22 +580,32 @@ def segment_cine_lax4c(
     (x, y, 1, frames); a stack of several planes is accepted and each plane is
     segmented on its own.
 
-    Writes ``<stem>_dseg.nii.gz`` (one label map per frame) with a label CSV, ED/ES
-    image + label pairs for the viewer, and by default the area-based function: LV and
-    RV end-diastolic and end-systolic areas and fractional area change, from the plane
-    with the largest LV. Volumes and ejection fraction come from the short-axis stack
+    Writes a label map (one per frame) with its label table, ED/ES image + label pairs
+    for the viewer, and by default the area-based function: LV and RV end-diastolic
+    and end-systolic areas and fractional area change, from the plane with the largest
+    LV. Volumes and ejection fraction come from the short-axis stack
     (``segment_cine_sax``); this view complements them.
+
+    Where it writes (MedMCP's file convention), for an input ``sub-01_4ch.nii.gz``:
+    beside the input ``sub-01_4ch_desc-cinema_dseg.nii.gz`` (+ ``.tsv`` label table)
+    and the pairs ``sub-01_4ch_phase-ED_desc-cinema.nii.gz`` +
+    ``sub-01_4ch_phase-ED_desc-cinema_dseg.nii.gz`` (``phase-ES`` likewise); the
+    per-frame areas in ``results/medmcp/cardiac/`` under the input's folders as
+    ``sub-01_4ch_area-curves.csv``; a ``.json`` sidecar beside every file.
 
     Args:
         input_path: Four-chamber cine NIfTI (``.nii`` or ``.nii.gz``).
-        output_dir: Where to write results. Defaults to the input's own folder.
+        output_dir: A folder the user asked for: every output goes into it as is,
+            with the names above. Leave empty to write the images beside the input
+            and the table to ``results/medmcp/cardiac/``.
         checkpoint: Which fine-tuned weights to use (``"mnms2"``).
         device: ``"auto"`` (default), ``"cuda"``, ``"mps"`` or ``"cpu"``.
         compute_metrics: Also derive the area curves and fractional area change.
 
     Returns:
-        Paths to the segmentation, the label lookup and the ED/ES exports, the area
-        metrics (or ``None``), the resolved device, and any warnings worth relaying.
+        Paths to the segmentation, its label table, the ED/ES exports (with their
+        label tables), the area CSV and every sidecar; the area metrics (or
+        ``None``), the resolved device, and any warnings worth relaying.
 
     Raises:
         FileNotFoundError: if ``input_path`` does not exist.
@@ -484,17 +618,24 @@ def segment_cine_lax4c(
     info = checkpoints.checkpoint_info(checkpoint, "lax_4c")
 
     volume = read_volume_info(input_path)
-    destination = Path(output_dir).expanduser().resolve() if output_dir else input_path.parent
-    destination.mkdir(parents=True, exist_ok=True)
 
     resolved = resolve_device(device)
     warnings = _device_warnings(resolved, volume["n_frames"], volume["n_slices"])
     warnings.extend(lax_input_warnings(input_path, volume))
 
-    stem = nii_stem(input_path)
-    output = destination / f"{stem}_dseg.nii.gz"
+    output = _segmentation_output(input_path, output_dir)
     _run_model(input_path, output, info, resolved)
-    labels_path = write_labels_csv(destination / f"{stem}_labels.csv")
+    labels_path = write_label_table(output)
+    sidecars = [
+        _outputs.write_sidecar(
+            output,
+            stack=STACK,
+            tool="segment_cine_lax4c",
+            sources=[input_path],
+            parameters={"model": "CineMA", "view": "lax_4c", "checkpoint": checkpoint},
+            extra={"Device": resolved},
+        )
+    ]
 
     result: LaxSegmentationResult = {
         "input_path": str(input_path),
@@ -510,8 +651,11 @@ def segment_cine_lax4c(
         "ed_segmentation_path": None,
         "es_image_path": None,
         "es_segmentation_path": None,
+        "ed_labels_path": None,
+        "es_labels_path": None,
         "metrics": None,
         "areas_path": None,
+        "sidecar_paths": [],
         "warnings": warnings,
         "_render": "",
     }
@@ -527,20 +671,36 @@ def segment_cine_lax4c(
                 "The left ventricle was not found on every frame of the chosen plane; "
                 "ED/ES and the areas may be wrong."
             )
-        ed_image, ed_seg = _export_frame(
-            input_path, labels, metrics["ed_frame"], destination, stem, "ed"
+        _record_phases(
+            result,
+            input_path,
+            output,
+            labels,
+            metrics["ed_frame"],
+            metrics["es_frame"],
+            output_dir,
+            "segment_cine_lax4c",
+            sidecars,
         )
-        es_image, es_seg = _export_frame(
-            input_path, labels, metrics["es_frame"], destination, stem, "es"
-        )
-        result["ed_frame"] = metrics["ed_frame"]
-        result["es_frame"] = metrics["es_frame"]
-        result["ed_image_path"] = str(ed_image)
-        result["ed_segmentation_path"] = str(ed_seg)
-        result["es_image_path"] = str(es_image)
-        result["es_segmentation_path"] = str(es_seg)
         result["metrics"] = metrics
-        result["areas_path"] = str(write_areas_csv(destination / f"{stem}_areas.csv", curves))
+        areas_path = write_areas_csv(
+            _outputs.result_path(
+                STACK, "area-curves", ".csv", source=input_path, output_dir=output_dir
+            ),
+            curves,
+        )
+        sidecars.append(
+            _outputs.write_sidecar(
+                areas_path,
+                stack=STACK,
+                tool="segment_cine_lax4c",
+                sources=[output],
+                parameters={"plane": metrics["plane"]},
+            )
+        )
+        result["areas_path"] = str(areas_path)
+
+    result["sidecar_paths"] = [str(p) for p in sidecars]
 
     result["_render"] = (
         "DISPLAY RULES -- follow exactly:\n"

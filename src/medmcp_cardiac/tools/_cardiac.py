@@ -7,11 +7,20 @@ functions that need it, and the model itself only ever inside the
 :mod:`_run_cinema` subprocess.
 """
 
+import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal, TypedDict, cast
 
 Device = Literal["auto", "cuda", "mps", "cpu"]
+
+#: The stack's short name in MedMCP's file convention (``results/medmcp/cardiac/``).
+STACK = "cardiac"
+#: The ``desc-`` of everything CineMA segments (and the ED/ES frames chosen from it).
+DESC_CINEMA = "cinema"
+
+# ``_desc-<method>_dseg`` (or just ``_dseg``) at the end of a segmentation's stem.
+_DERIVED_TAIL = re.compile(r"(?:_desc-[A-Za-z0-9]+)?(?:_dseg)?$")
 
 # A cine acquisition with fewer frames than this cannot resolve end-systole well.
 _MIN_FRAMES: int = 10
@@ -44,11 +53,21 @@ def nii_stem(path: Path) -> str:
 def base_stem(segmentation_path: Path) -> str:
     """The stem shared by a segmentation and the image it was made from.
 
-    ``sub-01_cine_dseg.nii.gz`` -> ``sub-01_cine``, so derived files (volume CSVs,
-    ED/ES exports) sit beside the image under its name rather than ``*_dseg_*``.
+    ``sub-01_cine_desc-cinema_dseg.nii.gz`` (and the older ``sub-01_cine_dseg.nii.gz``)
+    -> ``sub-01_cine``, so the tables measured on a segmentation (volume CSVs, the
+    segment table) carry the image's name rather than ``*_dseg_*``.
     """
     stem = nii_stem(segmentation_path)
-    return stem[: -len("_dseg")] if stem.endswith("_dseg") else stem
+    return _DERIVED_TAIL.sub("", stem) or stem
+
+
+def named_after(segmentation_path: Path) -> Path:
+    """The image a segmentation's result tables are named after (it need not exist).
+
+    In the segmentation's folder, with :func:`base_stem` as its name, so
+    ``_outputs.result_path(..., source=...)`` keeps the case's folder and the stem.
+    """
+    return segmentation_path.with_name(base_stem(segmentation_path) + ".nii.gz")
 
 
 def detect_devices() -> list[str]:
